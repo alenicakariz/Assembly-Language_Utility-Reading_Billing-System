@@ -989,6 +989,7 @@ print_type_cell endp
 print_status_cell proc
 
     push ax
+    push cx
     push dx
 
     ; Display the existing payment status
@@ -1031,6 +1032,7 @@ psc_spaces:
 psc_done:
 
     pop dx
+    pop cx
     pop ax
 
     ret
