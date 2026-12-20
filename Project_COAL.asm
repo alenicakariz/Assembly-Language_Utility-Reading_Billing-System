@@ -11,7 +11,9 @@
 ;  FILE STATUS:
 ;    DONE   : [1] Register Consumer Meter Account
 ;             [2] Record Current Meter Reading & Generate Bill
-;    TODO   : [3] record_payment, [4] search_statement, [5] master_summary
+;             [3] Record Bill Payment (Cashier)
+;             [4] Search Consumer Statement
+;             [5] Master Billing Summary
 ;
 ; =====================================================================
 
@@ -174,6 +176,23 @@ msg_ok_reg1    db '[OK] Consumer Meter Account $'
 msg_ok_reg2    db ' registered.',13,10,'$'
 msg_ok_bill    db '[OK] Bill generated. Previous reading updated to $'
 msg_period     db '.',13,10,'$'
+; ---------- text: part 3 (record bill payment) ----------
+msg_ask_cash     db 'Enter Cash Tendered: $'
+msg_sep_due      db ' | Amount Due: $'
+msg_change       db 'CHANGE DUE: $'
+msg_err_nobill   db '[ERROR] No bill yet. Record a meter reading first.',13,10,'$'
+msg_err_paid     db '[ERROR] This bill is already PAID.',13,10,'$'
+msg_err_short    db '[ERROR] Insufficient cash. Payment rejected.',13,10,'$'
+msg_ok_pay1      db '[OK] Payment settled. Account $'
+msg_ok_pay2      db ' marked as PAID.',13,10,'$'
+
+; ---------- text: part 4 (search consumer statement) ----------
+msg_soa_title    db '     CONSUMER STATEMENT OF ACCOUNT',13,10,'$'
+msg_l_latest     db 'Latest Reading   : $'
+msg_l_usage      db 'Last Usage       : $'
+msg_l_curbill    db 'Current Bill     : $'
+msg_l_status     db 'Payment Status   : $'
+msg_units_nl     db ' units',13,10,'$'
 ; >>> other members: add your own prompts / messages here <<<
 
 ; =====================================================================
@@ -215,12 +234,12 @@ mn_not1:
 mn_not2:
     cmp ax, 3
     jne mn_not3             ; not 3 -> try 4
-    call record_payment     ; option 3 (stub until member 2 adds it)
+    call record_payment     ; option 3 (Part 3)
     jmp menu_loop
 mn_not3:
     cmp ax, 4
     jne mn_not4             ; not 4 -> try 5
-    call search_statement   ; option 4 (stub until member 3 adds it)
+    call search_statement   ; option 4 (Part 4)
     jmp menu_loop
 mn_not4:
     cmp ax, 5
@@ -553,19 +572,134 @@ print_bill_statement endp
 ;  Delete the stub, paste your proc here. Keep the same proc name so the
 ;  menu in main still calls it. Use your own label prefix.
 
-; ----- MEMBER 2 : [3] Record Bill Payment (Cashier) -----
-; Placeholder: only tells the user the option is not ready yet.
+;##################  PART 3 : RECORD BILL PAYMENT  ##################
+
+; =====================================================================
+;  3. RECORD BILL PAYMENT (CASHIER SETTLEMENT)
+;  Flow : find account -> check there is an unpaid bill -> show amount
+;         due -> read cash -> check cash >= bill -> print change ->
+;         mark PAID -> add the bill to total_collected.
+;  Rule : rejected if no reading has been billed yet (cons_bill = 0)
+;         or the bill is already paid (bill_status = 1).
+;  Regs : SI = account index, DI = SI * 2 (set by ask_find_account)
+;         AX = cash typed, then the change
+;  fail_with = print the error, then RET (back to the menu loop).
+; =====================================================================
 record_payment proc
-    show msg_todo           ; "[TODO] This option is not implemented yet."
-    ret                     ; back to the menu loop
+    call print_crlf
+    call ask_find_account       ; asks for the ID; CF=1 = failed (msg shown)
+    jnc rp_found                ; CF=0 -> SI / DI now point at the account
+    ret                         ; not found or bad input -> back to the menu
+rp_found:
+
+    ; ---------- Check 1: a bill must exist (cons_bill > 0) ----------
+    cmp cons_bill[di], 0        ; word array -> use DI
+    jne rp_has_bill             ; not 0 -> a reading was billed
+    fail_with msg_err_nobill    ; 0 -> nothing to pay yet
+rp_has_bill:
+
+    ; ---------- Check 2: the bill must still be unpaid (status 0) ----------
+    cmp bill_status[si], 0      ; byte array -> use SI
+    je rp_unpaid                ; 0 = unpaid -> OK to collect
+    fail_with msg_err_paid      ; 1 = already paid -> reject
+rp_unpaid:
+
+    ; ---------- Show "Consumer: <name> | Amount Due: <bill>" ----------
+    show msg_consumer
+    call print_name
+    show msg_sep_due
+    mov ax, cons_bill[di]
+    call print_number
+    call print_crlf
+
+    ; ---------- Read the cash tendered ----------
+    show msg_ask_cash
+    call read_number            ; AX = cash, CF=1 if not a valid number
+    jnc rp_cash_read
+    fail_with msg_invalid
+rp_cash_read:
+
+    ; ---------- Cash must cover the bill ----------
+    cmp ax, cons_bill[di]       ; compare cash with the bill
+    jae rp_enough               ; Above or Equal (unsigned): cash >= bill
+    fail_with msg_err_short     ; cash < bill -> reject, nothing changes
+rp_enough:
+
+    ; ---------- Change due = cash - bill ----------
+    sub ax, cons_bill[di]       ; AX = change
+    show msg_change             ; "CHANGE DUE: " (show keeps AX)
+    call print_number
+    call print_crlf
+
+    ; ---------- Save: mark PAID and add to the collection total ----------
+    mov bill_status[si], 1      ; 1 = PAID
+    mov ax, cons_bill[di]
+    add total_collected, ax     ; total of all bills paid so far
+
+    show msg_ok_pay1            ; "[OK] Payment settled. Account "
+    mov ax, meter_ids[di]
+    call print_number
+    show msg_ok_pay2            ; " marked as PAID."
+    ret                         ; back to the menu loop
 record_payment endp
 
-; ----- MEMBER 3 : [4] Search Consumer Statement -----
-; Placeholder: only tells the user the option is not ready yet.
+;##################  PART 4 : SEARCH CONSUMER STATEMENT  ##################
+
+; =====================================================================
+;  4. SEARCH CONSUMER STATEMENT OF ACCOUNT
+;  Flow : find account -> print Name, Connection Type, Latest Reading,
+;         Last Billed Consumption, Current Bill Amount, Payment Status.
+;  Rule : read-only, nothing in the arrays is changed.
+;  Regs : SI = account index, DI = SI * 2 (set by ask_find_account)
+;  Pattern for every line:  show <label>  ->  load value  ->  print it
+; =====================================================================
 search_statement proc
-    show msg_todo
-    ret                     ; back to the menu loop
+    call print_crlf
+    call ask_find_account       ; asks for the ID; CF=1 = failed (msg shown)
+    jnc ss_found                ; CF=0 -> SI / DI now point at the account
+    ret                         ; not found or bad input -> back to the menu
+ss_found:
+    call print_crlf
+    show msg_line               ; ========== line
+    show msg_soa_title          ; "CONSUMER STATEMENT OF ACCOUNT"
+    show msg_line
+
+    show msg_l_id               ; "Meter ID         : "
+    mov ax, meter_ids[di]
+    call print_number
+    call print_crlf
+
+    show msg_l_name             ; "Consumer Name    : "
+    call print_name
+    call print_crlf
+
+    show msg_l_type             ; "Connection Type  : "
+    call print_type_long        ; "Residential" or "Commercial"
+    call print_crlf
+
+    show msg_l_latest           ; "Latest Reading   : "
+    mov ax, prev_reading[di]    ; after billing, this holds the newest reading
+    call print_number
+    call print_crlf
+
+    show msg_l_usage            ; "Last Usage       : 20 units"
+    mov ax, last_usage[di]
+    call print_number
+    show msg_units_nl           ; " units" + new line
+
+    show msg_l_curbill          ; "Current Bill     : "
+    mov ax, cons_bill[di]
+    call print_number
+    call print_crlf
+
+    show msg_l_status           ; "Payment Status   : "
+    call print_status           ; PAID / UNPAID / NO BILL
+    call print_crlf
+
+    show msg_line
+    ret                         ; back to the menu loop
 search_statement endp
+
 
 ; ---------------------------------------------------------------------
 ;  master_summary : displays all registered customers and billing totals
